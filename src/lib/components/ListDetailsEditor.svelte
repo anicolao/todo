@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { AuthState } from './auth';
+	import { emailRecipient } from './sharing-contacts';
 	import { onMount, tick } from 'svelte';
 	import RecipientAvatar from './RecipientAvatar.svelte';
 	import { beforeNavigate } from '$app/navigation';
@@ -30,6 +32,30 @@
 	let selected: Record<string, boolean> = {};
 	let initialStatuses = '';
 	let search = '';
+	let recipient = '';
+	let drafts: AuthState[] = [];
+	function addRecipient() {
+		const value = recipient.trim();
+		if (!value) return;
+		const email = value.includes('@') ? value.toLowerCase() : undefined;
+		if (email && !/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email)) {
+			error = 'Enter an email address or integration UID.';
+			return;
+		}
+		const uid =
+			people.find((person) => (email ? person.email === email : person.uid === value))?.uid ||
+			(email ? emailRecipient(email) : value);
+		if (uid === $store.auth.uid || value.includes('/')) {
+			error = 'Enter another person or integration.';
+			return;
+		}
+		if (!people.some((person) => person.uid === uid))
+			drafts = [...drafts, { uid, ...(email ? { email } : { name: value }) }];
+		selected = { ...selected, [uid]: true };
+		recipient = '';
+		search = '';
+		error = '';
+	}
 	let creating = false;
 	let newName = '';
 	let conflict = false;
@@ -49,7 +75,15 @@
 	let alive = true;
 	$: available = canEdit && $store.lists.listIdToList[listId] !== undefined;
 	$: if (available) savedName = $store.lists.listIdToList[listId];
-	$: people = $store.users.users
+	$: people = [
+		...$store.users.users,
+		...drafts.filter(
+			(draft) =>
+				!$store.users.users.some(
+					(user) => user.uid === draft.uid || (!!draft.email && user.email === draft.email)
+				)
+		)
+	]
 		.filter((user) => user.uid && user.uid !== $store.auth.uid)
 		.map((user) => ({
 			...user,
@@ -115,11 +149,18 @@
 	$: sync(savedName, people, labels);
 	function values() {
 		return screen === 'sharing'
-			? Object.fromEntries(people.map((user) => [user.uid, user.status === 'shared']))
+			? Object.fromEntries(
+					people.map((user) => [user.uid, ['shared', 'invitation'].includes(user.status)])
+			  )
 			: Object.fromEntries(labels.map((label) => [label.id, label.included]));
 	}
 	function statuses() {
-		return JSON.stringify(people.map((user) => [user.uid, user.status]));
+		return JSON.stringify(
+			people
+				.filter((user) => user.status !== 'available')
+				.map((user) => [user.uid, user.status])
+				.sort(([a], [b]) => a.localeCompare(b))
+		);
 	}
 	function sync(latest: string, _people: typeof people, _labels: typeof labels) {
 		if (saving || completionOnly || screen === 'details' || screen === 'delete') return;
@@ -229,7 +270,7 @@
 		try {
 			if (from === 'name') await session.rename(name);
 			else if (from === 'sharing')
-				await session.share(Object.fromEntries(changes.map((id) => [id, selected[id]])));
+				await session.share(Object.fromEntries(changes.map((id) => [id, selected[id]])), people);
 			else if (from === 'labels')
 				await session.labels(
 					Object.fromEntries(changes.map((id) => [id, selected[id]])),
@@ -238,6 +279,7 @@
 			else if (from === 'delete') await session.remove();
 			if (!alive) return;
 			saving = false;
+			drafts = [];
 			if (from === 'delete') onDeleted();
 			else {
 				notice = 'Changes saved.';
@@ -486,7 +528,28 @@
 							bind:value={search}
 							disabled={saving || completionOnly}
 						/>
-						<p class="hint">Choose from people already in the app.</p>
+						<p class="hint">Suggestions come from your sharing history.</p>
+						<label for="share-recipient">Email address or integration UID</label>
+						<input
+							id="share-recipient"
+							bind:value={recipient}
+							disabled={saving || completionOnly}
+							on:keydown={(event) => {
+								if (event.key === 'Enter') {
+									event.preventDefault();
+									addRecipient();
+								}
+							}}
+						/>
+						<button
+							class="outlined"
+							disabled={saving || completionOnly || !recipient.trim()}
+							on:click={addRecipient}>Add recipient</button
+						>
+						<p class="hint">
+							Email invitations appear when the recipient signs in with that verified email. Use the
+							UID provided by an MCP integration.
+						</p>
 						<p class="hint" role="status">
 							{filteredPeople.length}
 							{filteredPeople.length === 1 ? 'person' : 'people'}
@@ -503,8 +566,8 @@
 											>
 												<RecipientAvatar photo={user.photo} name={user.name || user.email || '?'} />
 												<span
-													><strong>{user.name || user.email || 'Unavailable person'}</strong><small
-														>{user.email || 'Email unavailable'}</small
+													><strong>{user.name || user.email || user.uid}</strong><small
+														>{user.email || user.uid}</small
 													><small
 														>{user.status === 'invitation'
 															? 'Invitation pending'
@@ -521,11 +584,11 @@
 															: 'Not shared'}</small
 													></span
 												>
-												{#if !['invitation', 'removal'].includes(user.status)}<input
+												{#if user.status !== 'removal'}<input
 														type="checkbox"
-														aria-label={`Share with ${user.email || user.name}`}
+														aria-label={`Share with ${user.email || user.name || user.uid}`}
 														checked={selected[user.uid] ?? false}
-														disabled={saving || completionOnly || !user.email}
+														disabled={saving || completionOnly}
 														on:change={() => toggle(user.uid)}
 													/>{/if}
 											</label>
@@ -547,7 +610,7 @@
 										</li>{/each}
 								</ul>
 							</section>{/if}
-						<p class="hint">Save sends invitations and removal requests.</p>
+						<p class="hint">Save sends invitations and removes access.</p>
 					{:else if screen === 'labels'}
 						<p class="context">{savedName}</p>
 						<label for="labels-search">Search labels</label><input

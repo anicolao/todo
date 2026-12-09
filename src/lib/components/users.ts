@@ -2,6 +2,8 @@ import { signed_in, signed_out, type AuthState } from '$lib/components/auth';
 import { createReducer } from '$lib/redux';
 import { store } from '$lib/store';
 import { createAction } from '@reduxjs/toolkit';
+import { sharingStatus } from './list-details-state';
+import { replaySharingContacts } from './sharing-contacts';
 
 export interface UsersState {
 	users: AuthState[];
@@ -41,11 +43,12 @@ export function sharePending(users: UsersState, email: string) {
 }
 
 export function getSharedUsers(listId?: string): AuthState[] {
-	let otherUsers = store
-		.getState()
-		.users.users.filter((u: AuthState) => u.email !== store.getState().auth.email);
-	return otherUsers.filter(
-		(u: AuthState) => u.email && shareAccepted(store.getState().users, u.email, listId)
+	const state = store.getState();
+	return state.users.users.filter(
+		(user) =>
+			user.uid &&
+			user.uid !== state.auth.uid &&
+			sharingStatus(state.requests, listId || state.ui.listId, user.uid) === 'shared'
 	);
 }
 
@@ -66,8 +69,14 @@ export const users = createReducer(initialState, (r) => {
 	r.addCase(signed_in, () => initialState);
 	r.addCase(signed_out, () => initialState);
 	r.addCase(add_user, (state, action) => {
-		state = { ...state };
-		state.users = [...state.users, action.payload];
-		return state;
+		const old = state.users.find((u) => u.uid === action.payload.uid);
+		return {
+			users: [...state.users.filter((u) => u !== old), { ...old, ...action.payload }]
+		};
+	});
+	r.addDefault((state, action) => {
+		if (action.type === 'CACHE_LOADED@INIT') return action.payload.users || initialState;
+		const users = replaySharingContacts(state.users, action);
+		return users === state.users ? state : { users };
 	});
 });

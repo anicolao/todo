@@ -46,6 +46,8 @@ async function shareCurrentList(page: Page) {
 	await page.locator('.mdc-drawer').getByRole('button', { name: 'Edit list' }).first().click();
 	await expect(settings(page)).toBeVisible();
 	await setting(page, 'Sharing');
+	await page.getByLabel('Email address or integration UID').fill(recipient.email);
+	await page.getByRole('button', { name: 'Add recipient', exact: true }).click();
 	const recipientRow = page.locator('dialog.list-details .choice').filter({
 		hasText: recipient.email
 	});

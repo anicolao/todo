@@ -63,6 +63,22 @@ jobs:
           bash -n scripts/configure-ios-push.sh
           npm run ios:push:verify -- --help
 
+  firestore-rules:
+    name: Firestore Rules
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm run test:rules
+
   ios-shell:
     name: iOS Shell
     runs-on: macos-15

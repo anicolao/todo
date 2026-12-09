@@ -1,15 +1,15 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import firebase from '$lib/firebase';
 	import { store } from '$lib/store';
 	import IconButton from '@smui/icon-button';
 	import { Item, Text } from '@smui/list';
 	import ListIcon from './ListIcon.svelte';
 	import SharedListIcon from './SharedListIcon.svelte';
-	import { accept_request, reject_request } from './requests';
 	import { show_edit_dialog } from './ui';
 	import { getSharedUsers } from './users';
+	import { decideShare } from '$lib/sharing';
+	let shareError = '';
 
 	$: pageListId = $page.url.searchParams.get('listId') || 'hmph';
 
@@ -69,18 +69,19 @@
 
 	function acceptPendingShare() {
 		return () => {
-			const accept = accept_request({ id: requestId });
-			firebase.request(sharerId, accept);
-			firebase.dispatch(accept);
-			firebase.dispatch($store.requests.requestIdToRequest[requestId]);
+			shareError = '';
+			void decideShare(requestId, true).catch(() => {
+				shareError = 'Could not accept this invitation. It may have been cancelled.';
+			});
 		};
 	}
 
 	function rejectPendingShare() {
 		return () => {
-			const reject = reject_request({ id: requestId });
-			firebase.request(sharerId, reject);
-			firebase.dispatch(reject);
+			shareError = '';
+			void decideShare(requestId, false).catch(() => {
+				shareError = 'Could not decline this invitation. Please try again.';
+			});
 		};
 	}
 
@@ -123,6 +124,7 @@
 			{/if}
 			<Text
 				>{$store.lists.listIdToList[listId] ??
+					$store.requests.requestIdToRequest[requestId]?.listName ??
 					$store.lists.listIdToLastKnownInfo[listId]?.name ??
 					'Shared list'}</Text
 			>
@@ -176,6 +178,7 @@
 			</div>
 		{/if}
 	</div>
+	{#if shareError}<p class="error" role="alert">{shareError}</p>{/if}
 {/if}
 
 <style>

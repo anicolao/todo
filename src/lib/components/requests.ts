@@ -8,6 +8,8 @@ export interface RequestsState {
 	requestIdToRequest: { [k: string]: AnyAction };
 	requestIdToUid: { [k: string]: string };
 	requestIdToAccepted: { [k: string]: boolean };
+	requestIdToResponder?: { [k: string]: string };
+	requestIdToCancelled?: { [k: string]: boolean };
 }
 
 export const outgoing_request = createAction<{ id: string; uid: string; action: AnyAction }>(
@@ -16,8 +18,14 @@ export const outgoing_request = createAction<{ id: string; uid: string; action: 
 export const incoming_request = createAction<{ id: string; uid: string; action: AnyAction }>(
 	'incoming_request'
 );
-export const accept_request = createAction<{ id: string }>('accept_request');
-export const reject_request = createAction<{ id: string }>('reject_request');
+export interface ShareDecision {
+	id: string;
+	sharerUid?: string;
+	invitationTarget?: string;
+	listId?: string;
+}
+export const accept_request = createAction<ShareDecision>('accept_request');
+export const reject_request = createAction<ShareDecision>('reject_request');
 
 export const initialState = {
 	outgoingRequests: [],
@@ -32,14 +40,22 @@ export const requests = createReducer(initialState, (r) => {
 	r.addCase(outgoing_request, (state, { payload }) => {
 		state = { ...state };
 		state.requestIdToRequest = { ...state.requestIdToRequest };
+		if (payload.action.type === 'cancel_share_invitation')
+			return cancelled(state, payload.action.payload);
 		state.requestIdToRequest[payload.id] = payload.action;
 		state.requestIdToUid = { ...state.requestIdToUid };
-		state.requestIdToUid[payload.id] = payload.uid;
+		state.requestIdToUid[payload.id] = payload.uid.startsWith('email:')
+			? state.requestIdToResponder?.[payload.id] || payload.uid
+			: payload.uid;
 		if (payload.action.type === 'accept_request' || payload.action.type === 'reject_request') {
 			// don't wait for an ack of an ack
-			state.completedRequests = [...state.completedRequests, payload.id];
+			state.completedRequests = [...new Set([...state.completedRequests, payload.id])];
 		} else {
-			state.outgoingRequests = [...state.outgoingRequests, payload.id];
+			if (
+				!state.completedRequests.includes(payload.id) &&
+				!state.outgoingRequests.includes(payload.id)
+			)
+				state.outgoingRequests = [...state.outgoingRequests, payload.id];
 		}
 		return state;
 	});
@@ -50,24 +66,55 @@ export const requests = createReducer(initialState, (r) => {
 		state.requestIdToRequest[payload.id] = payload.action;
 		state.requestIdToUid = { ...state.requestIdToUid };
 		state.requestIdToUid[payload.id] = payload.uid;
+		if (payload.action.type === 'cancel_share_invitation')
+			return cancelled(state, payload.action.payload);
 		state.incomingRequests = [...state.incomingRequests];
-		state.incomingRequests.push(payload.id);
+		if (
+			!state.completedRequests.includes(payload.id) &&
+			!state.incomingRequests.includes(payload.id)
+		)
+			state.incomingRequests.push(payload.id);
 		return state;
 	});
 	function ack(state: RequestsState, payload: { id: string }, accepted: boolean) {
 		state = { ...state };
 		state.outgoingRequests = state.outgoingRequests.filter((id: string) => id !== payload.id);
 		state.incomingRequests = state.incomingRequests.filter((id: string) => id !== payload.id);
-		state.completedRequests = [...state.completedRequests, payload.id];
+		state.completedRequests = [...new Set([...state.completedRequests, payload.id])];
 		state.requestIdToAccepted = { ...state.requestIdToAccepted };
 		state.requestIdToAccepted[payload.id] = accepted;
 		return state;
 	}
-	r.addCase(accept_request, (state, { payload }) => {
-		return ack(state, payload, true);
+	function cancelled(state: RequestsState, payload: { id: string }) {
+		return {
+			...ack(state, payload, false),
+			requestIdToCancelled: { ...state.requestIdToCancelled, [payload.id]: true }
+		};
+	}
+
+	r.addCase(accept_request, (state, action) => {
+		state = ack(state, action.payload, true);
+		if (action.creator && action.creator !== action.target) {
+			state.requestIdToResponder = {
+				...state.requestIdToResponder,
+				[action.payload.id]: action.creator
+			};
+			if (state.requestIdToUid[action.payload.id]?.startsWith('email:'))
+				state.requestIdToUid = { ...state.requestIdToUid, [action.payload.id]: action.creator };
+		}
+		return state;
 	});
-	r.addCase(reject_request, (state, { payload }) => {
-		return ack(state, payload, false);
+	r.addCase(reject_request, (state, action) => {
+		state = ack(state, action.payload, false);
+		if (action.creator && action.creator !== action.target) {
+			state.requestIdToResponder = {
+				...state.requestIdToResponder,
+				[action.payload.id]: action.creator
+			};
+			if (state.requestIdToUid[action.payload.id]?.startsWith('email:'))
+				state.requestIdToUid = { ...state.requestIdToUid, [action.payload.id]: action.creator };
+		}
+		return state;
 	});
 	r.addDefault((state, action) => {
 		if (action.type === 'CACHE_LOADED@INIT') {

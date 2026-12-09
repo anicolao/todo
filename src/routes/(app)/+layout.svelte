@@ -259,7 +259,7 @@
 	let newlyCreatedListId = '';
 
 	async function createList(name: string) {
-		const id = crypto.randomUUID();
+		const id = `todo-${crypto.randomUUID()}`;
 		// Finish permission setup before publishing the list: its details dialog can
 		// be opened immediately, while a listener racing the editor write can observe
 		// a missing document and incorrectly disable editing.

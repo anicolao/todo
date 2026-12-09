@@ -37,12 +37,14 @@
 		"playwright": "playwright test",
 		"playwright:isolated": "node scripts/playwright-isolated.mjs",
 		"deploy": "scripts/deploy-production.sh",
-		"deploy:preflight": "scripts/check-firebase-deploy-sa.sh"
+		"deploy:preflight": "scripts/check-firebase-deploy-sa.sh",
+		"test:rules": "firebase emulators:exec --project demo-todo-sharing-rules --only firestore \"node --test tests/security/*.test.mjs\""
 	},
 	"devDependencies": {
 		"@capacitor/assets": "^3.0.5",
 		"@capacitor/cli": "^8.5.0",
 		"@esm-bundle/chai": "^4.3.4-fix.0",
+		"@firebase/rules-unit-testing": "^5.0.2",
 		"@playwright/test": "^1.60.0",
 		"@smui/button": "^7.0.0-beta.14",
 		"@smui/card": "^7.0.0-beta.14",

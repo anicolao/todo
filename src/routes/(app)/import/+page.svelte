@@ -1,5 +1,7 @@
 <script lang="ts">
 	console.log('routes/(app)/import/+page.svelte');
+	import { newListId } from '$lib/sharing';
+	import { createFirebaseListActions } from '$lib/database';
 	import { create_list } from '$lib/components/lists';
 	import firebase from '$lib/firebase';
 	import { dispatch } from '$lib/components/ActionLog';
@@ -9,7 +11,7 @@
 
 	function importItem(listItem: any, list_id: string, id: string) {
 		if ($store.auth.uid === null || $store.auth.uid === undefined) {
-			console.error("Not logged in?!")
+			console.error('Not logged in?!');
 			return;
 		}
 		const completed = listItem.extendedProperties.shared.done;
@@ -93,8 +95,10 @@
 			);
 		}
 	}
-	function importList(listData: any, listId: string) {
+	async function importList(listData: any, _sourceId: string) {
+		const listId = newListId();
 		const listName = listData.listMetadata.summary.replace(/^TODO: /, '');
+		await createFirebaseListActions(listId, $store.auth, listName);
 		firebase.dispatch(create_list({ id: listId, name: listName })).then(() => {
 			console.log(`Importing list ${listName}`);
 			const todos = listData.todos;

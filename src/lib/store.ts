@@ -34,6 +34,13 @@ export function handleDocChanges(
 	docChanges.forEach((change) => {
 		if (change.type === 'added' || (change.type === 'modified' && change.doc)) {
 			let doc = change.doc;
+			// A share batch's local apply event can precede its server-side editor grant.
+			// Wait for acknowledgement before opening a listener that requires that grant.
+			if (
+				doc.metadata.hasPendingWrites &&
+				(doc.data().invitationId || ['accept_request', 'reject_request'].includes(doc.data().type))
+			)
+				return;
 			let data = {
 				...doc.data(),
 				firebase_doc_id: doc.id,

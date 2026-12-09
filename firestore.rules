@@ -1,35 +1,176 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
+    function signedIn() { return request.auth != null; }
+    function account() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
-    match /users/{document=**} {
-      allow read, write: if request.auth != null;
+    function registered() { return account() && request.auth.token.get('email_verified', false); }
+    function verifiedEmail() { return registered() ? request.auth.token.email.lower() : ''; }
+    function editorPath(listId, uid) {
+      return /databases/$(database)/documents/editors/$(listId)/$(uid)/editor;
     }
-    match /lists/{listId}/{document=**} {
-      allow create, read, write: if request.auth != null &&						
-												 exists(/databases/$(database)/documents/editors/$(listId)/$(request.auth.uid)/editor);
-		}
+    function editor(listId) {
+      return signedIn() && exists(editorPath(listId, request.auth.uid));
+    }
+    function requestPath(sender, target, id) {
+      return /databases/$(database)/documents/from/$(sender)/to/$(target)/requests/$(id);
+    }
+    function addressedToMe(d) {
+      return signedIn() && (d.target == request.auth.uid ||
+        (registered() && d.get('targetEmail', '') == verifiedEmail()));
+    }
+    function bootstrap(listId) {
+      let path = /databases/$(database)/documents/lists/$(listId);
+      return account() && listId.matches('todo-[0-9a-f-]{36}') && !exists(path)
+        && getAfter(path).data.createdBy == request.auth.uid;
+    }
+    function listOf(d) { return d.type == 'accept_pending_share' ? d.payload : d.payload.id; }
+    function invitation(sender, target, id) { return get(requestPath(sender, target, id)).data; }
+    function decisionPath(sender, target, id) {
+      return /databases/$(database)/documents/from/$(sender)/to/$(target)/decisions/$(id);
+    }
+    function noDecision(sender, target, id) {
+      return !exists(decisionPath(sender, target, id))
+        && !exists(requestPath(request.auth.uid, request.auth.uid, id + '-accepted'))
+        && !exists(requestPath(request.auth.uid, request.auth.uid, id + '-rejected'));
+    }
+    function validInvitation(sender, target, id, listId) {
+      let original = invitation(sender, target, id);
+      return original.type in ['accept_pending_share', 'revoke_share']
+        && original.creator == sender && original.target == target
+        && addressedToMe(original) && listOf(original) == listId
+        && (original.type == 'revoke_share' ||
+          (exists(editorPath(listId, sender)) &&
+            !exists(requestPath(sender, target, id + '-cancelled'))));
+    }
+    function acceptedAfter(sender, target, id, listId) {
+      let decision = getAfter(decisionPath(sender, target, id)).data;
+      return decision.creator == request.auth.uid && decision.type == 'accept_request'
+        && decision.payload == {'id': id, 'sharerUid': sender, 'invitationTarget': target, 'listId': listId};
+    }
+    match /users/{email} {
+      // Private notification/profile record. No directory query, even for regular accounts.
+      allow get: if registered() && email == request.auth.token.email && resource.data.uid == request.auth.uid;
+      allow create, update: if registered() && email == request.auth.token.email
+        && request.resource.data.uid == request.auth.uid && request.resource.data.email == email
+        && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys()
+          .hasOnly(['uid', 'email', 'name', 'photo', 'notificationToken', 'activity_timestamp']);
+    }
+    match /profiles/{uid} {
+      // Exact UID lookup only. Never publish email addresses or notification tokens here.
+      allow get: if registered() || (signedIn() && uid == request.auth.uid);
+      allow create, update: if signedIn() && uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['name', 'photo'])
+        && (request.resource.data.get('name', null) == null || request.resource.data.name is string)
+        && (request.resource.data.get('photo', null) == null || request.resource.data.photo is string);
+    }
+    match /lists/{listId} {
+      allow get: if editor(listId);
+      allow create: if bootstrap(listId)
+        && request.resource.data.keys().hasOnly(['createdBy', 'kind', 'createdAt'])
+        && request.resource.data.kind in ['list', 'label']
+        && request.resource.data.createdAt == request.time
+        && getAfter(editorPath(listId, request.auth.uid)).data.email == request.auth.token.email;
+      match /actions/{id} {
+        allow read: if editor(listId);
+        allow create: if signedIn() && (editor(listId) || bootstrap(listId))
+          && (authored(request.resource.data) ||
+            (bootstrap(listId) && id == 'name' && request.resource.data.type == 'rename_list'
+              && request.resource.data.creator == request.auth.uid && request.resource.data.timestamp == 0
+              && request.resource.data.keys().hasOnly(['type', 'payload', 'creator', 'timestamp'])))
+          && listAction(request.resource.data, listId);
+      }
+    }
     match /editors/{listId}/{uid}/editor {
-      allow delete: if request.auth != null && exists(/databases/$(database)/documents/editors/$(listId)/$(request.auth.uid)/editor);
-      allow create, read, write: if request.auth != null && 
-         (exists(/databases/$(database)/documents/editors/$(listId)/$(request.auth.uid)/editor) ||
-				 (uid == request.auth.uid));
-		}
-    match /activity/{document=**} {
-      allow read: if request.auth != null;
-		}
-    match /share/{document=**} {
-      allow read, write: if request.auth != null;
-		}
-    match /{name=**}/requests/{action} {
-      // Read all collections named 'requests' in entire db where the target is the current user.
-      allow read: if request.auth.uid == resource.data.target;
+      allow get: if signedIn() && (uid == request.auth.uid || editor(listId));
+      allow create, update: if signedIn() && uid == request.auth.uid && (
+        (bootstrap(listId) && request.resource.data.keys().hasOnly(['email'])
+          && request.resource.data.email == request.auth.token.email) ||
+        (request.resource.data.keys().hasOnly(['email', 'invitationId', 'inviterUid', 'invitationTarget'])
+          && validInvitation(request.resource.data.inviterUid, request.resource.data.invitationTarget,
+            request.resource.data.invitationId, listId)
+          && invitation(request.resource.data.inviterUid, request.resource.data.invitationTarget,
+            request.resource.data.invitationId).type == 'accept_pending_share'
+          && noDecision(request.resource.data.inviterUid, request.resource.data.invitationTarget, request.resource.data.invitationId)
+          && acceptedAfter(request.resource.data.inviterUid, request.resource.data.invitationTarget,
+            request.resource.data.invitationId, listId)));
+      // Every current editor may revoke another editor; no owner role.
+      allow delete: if editor(listId);
     }
-    match /from/{uid}/to/{uid2}/requests/{action} {
-      // Force data's creator to be uid, and data's target to be uid2.
-      allow write: if uid == request.auth.uid && request.resource.data.creator == request.auth.uid && request.resource.data.target == uid2;
-		}
-	}
+    match /activity/{listId} { allow get: if editor(listId); }
+    match /{path=**}/requests/{id} {
+      allow read: if addressedToMe(resource.data);
+    }
+    function authored(d) {
+      return d.creator == request.auth.uid && d.timestamp == request.time
+        && d.keys().hasOnly(['type', 'payload', 'creator', 'target', 'timestamp',
+          'creatorName', 'creatorEmail', 'listName', 'contact', 'targetEmail',
+          'invitationId', 'sharerUid', 'invitationTarget'])
+        && (!('creatorEmail' in d) || (registered() && d.creatorEmail == verifiedEmail()));
+    }
+    function listAction(d, listId) {
+      return (d.type in ['create_item', 'describe_item', 'complete_item', 'uncomplete_item',
+          'complete_forever', 'star_item', 'reorder_item', 'set_due_date', 'remove_due_date']
+          && d.payload.list_id == listId && d.payload.id is string)
+        || (d.type in ['rename_list', 'revoke_share'] && d.payload.id == listId)
+        || (d.type == 'delete_list' && d.payload == listId)
+        || (d.type in ['set_label_query', 'add_label_predicate', 'remove_label_predicate',
+          'reorder_label_predicates', 'set_label_visibility'] && d.payload.label_id == listId);
+    }
+    function shareAction(d) {
+      return d.type in ['accept_pending_share', 'revoke_share'] && editor(listOf(d));
+    }
+    function cancellation(d, target, id) {
+      let original = invitation(request.auth.uid, target, d.payload.id);
+      return d.type == 'cancel_share_invitation' && original.type == 'accept_pending_share'
+        && original.payload == d.payload.listId && editor(d.payload.listId)
+        && id == d.payload.id + '-cancelled'
+        && !exists(decisionPath(request.auth.uid, target, d.payload.id));
+    }
+    function decision(d, target, id) {
+      let p = d.payload;
+      return d.type in ['accept_request', 'reject_request']
+        && target in [request.auth.uid, p.sharerUid]
+        && id == p.id + (d.type == 'accept_request' ? '-accepted' : '-rejected')
+        && noDecision(p.sharerUid, p.invitationTarget, p.id)
+        && validInvitation(p.sharerUid, p.invitationTarget, p.id, p.listId);
+    }
+    function applyInvitation(d, id) {
+      return d.type in ['accept_pending_share', 'revoke_share']
+        && id == d.invitationId + '-apply' && noDecision(d.sharerUid, d.invitationTarget, d.invitationId)
+        && validInvitation(d.sharerUid, d.invitationTarget, d.invitationId, listOf(d))
+        && invitation(d.sharerUid, d.invitationTarget, d.invitationId).type == d.type
+        && acceptedAfter(d.sharerUid, d.invitationTarget, d.invitationId, listOf(d));
+    }
+    function privateAction(d) {
+      return d.type in ['set_background_url', 'set_current_url', 'set_density',
+          'reorder_list', 'pin_label', 'unpin_label']
+        || (d.type in ['create_list', 'create_label'] &&
+          (editor(d.payload.id) || bootstrap(d.payload.id)))
+        || (d.type == 'outgoing_request' && (shareAction(d.payload.action) ||
+          (d.payload.action.type == 'cancel_share_invitation' && editor(d.payload.action.payload.listId))));
+    }
+    match /from/{sender}/to/{target}/decisions/{id} {
+      // A single immutable receipt serializes acceptance/decline against cancellation,
+      // including email invitations whose recipient UID was initially unknown.
+      allow get: if signedIn() && (request.auth.uid == sender || addressedToMe(invitation(sender, target, id)));
+      allow create: if signedIn() && authored(request.resource.data)
+        && request.resource.data.payload.sharerUid == sender
+        && request.resource.data.payload.invitationTarget == target
+        && request.resource.data.payload.id == id && request.resource.data.target == sender
+        && decision(request.resource.data, sender,
+          id + (request.resource.data.type == 'accept_request' ? '-accepted' : '-rejected'))
+        && getAfter(requestPath(request.auth.uid, request.auth.uid,
+          id + (request.resource.data.type == 'accept_request' ? '-accepted' : '-rejected'))).data.type == request.resource.data.type;
+    }
+    match /from/{sender}/to/{target}/requests/{id} {
+      // The event log is append-only and identities/timestamps cannot be forged.
+      allow create: if signedIn() && sender == request.auth.uid
+        && authored(request.resource.data) && request.resource.data.target == target
+        && (decision(request.resource.data, target, id)
+          || (target == sender && (privateAction(request.resource.data) || applyInvitation(request.resource.data, id)))
+          || (target != sender && (shareAction(request.resource.data) || cancellation(request.resource.data, target, id))));
+    }
+  }
 }
