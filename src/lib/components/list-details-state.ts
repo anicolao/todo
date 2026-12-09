@@ -15,7 +15,7 @@ export function sharingStatus(requests: RequestsState, listId: string, uid: stri
 	if (pending)
 		return requests.requestIdToRequest[pending].type === 'revoke_share' ? 'removal' : 'invitation';
 	const last = requests.completedRequests.filter(matches).at(-1);
-	if (!last) return 'available';
+	if (!last || requests.requestIdToCancelled?.[last]) return 'available';
 	if (requests.requestIdToRequest[last].type === 'accept_pending_share')
 		return requests.requestIdToAccepted[last] ? 'shared' : 'rejected';
 	return requests.requestIdToAccepted[last] ? 'available' : 'shared';

@@ -5,7 +5,6 @@ import {
 	orderBy,
 	query,
 	serverTimestamp,
-	setDoc,
 	writeBatch,
 	type DocumentReference
 } from 'firebase/firestore';
@@ -28,6 +27,8 @@ import {
 } from './lists';
 import { add_label_predicate, remove_label_predicate, set_label_query } from './labels';
 import { outgoing_request } from './requests';
+import { addNewList, actorDetails, newListId } from '$lib/sharing';
+import { recipientEmail } from './sharing-contacts';
 import { sharingStatus } from './list-details-state';
 
 // A setting is one atomic batch, including outgoing-request bookkeeping. There
@@ -38,7 +39,8 @@ export function listSettingsSession(listId: string) {
 	async function run(
 		build: (
 			add: (ref: DocumentReference, action: AnyAction, target?: string) => void,
-			uid: string
+			uid: string,
+			batch: ReturnType<typeof writeBatch>
 		) => Promise<void> | void
 	) {
 		if (committed) {
@@ -56,7 +58,7 @@ export function listSettingsSession(listId: string) {
 		const add = (ref: DocumentReference, action: AnyAction, target?: string) => {
 			batch.set(ref, {
 				...action,
-				creator: uid,
+				...actorDetails(),
 				timestamp: serverTimestamp(),
 				...(target ? { target } : {})
 			});
@@ -64,7 +66,7 @@ export function listSettingsSession(listId: string) {
 			if (target === uid) ownIds.push(ref.id);
 			if (ref.parent.parent?.parent.id === 'lists') listIds.add(ref.parent.parent.id);
 		};
-		await build(add, uid);
+		await build(add, uid, batch);
 		const confirmed = observeConfirmedActions(ownIds);
 		try {
 			await batch.commit();
@@ -114,20 +116,41 @@ export function listSettingsSession(listId: string) {
 				add(listAction(listId), rename_list({ id: listId, name: name.trim() }));
 			}),
 		remove: () => run((add) => add(listAction(listId), delete_list(listId))),
-		share: (changes: Record<string, boolean>) =>
-			run((add, uid) => {
+		share: (changes: Record<string, boolean>, contacts = store.getState().users.users) =>
+			run((add, uid, batch) => {
 				for (const [target, selected] of Object.entries(changes)) {
-					const status = sharingStatus(store.getState().requests, listId, target);
-					if (status === 'invitation' || status === 'removal')
-						throw new Error('Sharing changed elsewhere');
-					const action = selected ? accept_pending_share(listId) : revoke_share({ id: listId });
-					const ref = request(uid, target);
+					const requests = store.getState().requests;
+					const status = sharingStatus(requests, listId, target);
+					if (status === 'removal') throw new Error('Sharing changed elsewhere');
+					const pending = requests.outgoingRequests.find(
+						(id) =>
+							requests.requestIdToUid[id] === target &&
+							requests.requestIdToRequest[id]?.payload === listId
+					);
+					const contact = contacts.find((person) => person.uid === target);
+					const action: AnyAction = {
+						...(selected ? accept_pending_share(listId) : revoke_share({ id: listId })),
+						listName: store.getState().lists.listIdToList[listId],
+						...(contact ? { contact } : {}),
+						...(recipientEmail(target) ? { targetEmail: recipientEmail(target) } : {})
+					};
+					let ref = request(uid, target);
+					if (!selected && pending) {
+						action.type = 'cancel_share_invitation';
+						action.payload = { id: pending, listId };
+						ref = doc(ref.parent, `${pending}-cancelled`);
+					} else if (!selected) {
+						if (target.startsWith('email:'))
+							throw new Error('Invitation changed; reopen Sharing before removing access.');
+						batch.delete(doc(firebase.firestore, 'editors', listId, target, 'editor'));
+					}
 					add(ref, action, target);
+					// targetEmail belongs only on the addressed invitation, not our private copy.
 					add(request(uid, uid), outgoing_request({ id: ref.id, uid: target, action }), uid);
 				}
 			}),
 		labels: (changes: Record<string, boolean>, newName?: string) =>
-			run(async (add, uid) => {
+			run(async (add, uid, batch) => {
 				for (const [id, selected] of Object.entries(changes)) {
 					const action = (selected ? add_label_predicate : remove_label_predicate)({
 						label_id: id,
@@ -136,12 +159,8 @@ export function listSettingsSession(listId: string) {
 					add(listAction(id), action);
 				}
 				if (newName?.trim()) {
-					labelId ??= crypto.randomUUID();
-					// Security rules require an editor document before the batch. This empty
-					// prerequisite grants only this user access and creates no visible label.
-					await setDoc(doc(firebase.firestore, 'editors', labelId, uid, 'editor'), {
-						email: store.getState().auth.email
-					});
+					labelId ??= newListId();
+					addNewList(batch, labelId, uid, newName.trim(), 'label');
 					add(request(uid, uid), create_label({ id: labelId, name: newName.trim() }), uid);
 					add(listAction(labelId), rename_list({ id: labelId, name: newName.trim() }));
 					add(

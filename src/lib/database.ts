@@ -1,7 +1,6 @@
 import { shouldReplayListAction } from '$lib/list-action-replay';
 import { watch } from '$lib/components/ActionLog';
 import type { AuthState } from '$lib/components/auth';
-import { rename_list } from '$lib/components/lists';
 import { isCompatibleCachedState } from '$lib/components/schema';
 import { add_user } from '$lib/components/users';
 import firebase from '$lib/firebase';
@@ -15,7 +14,6 @@ import {
 	onSnapshot,
 	orderBy,
 	query,
-	setDoc,
 	where,
 	type Unsubscribe
 } from 'firebase/firestore';
@@ -23,6 +21,8 @@ import { openDB } from 'idb';
 import { set_loading_status } from './components/ui';
 import { selectListsForRefresh, type ActivityList } from './list-refresh';
 import { shouldReplayGlobalAction } from './global-action-replay';
+import { addNewList } from './sharing';
+import { writeBatch } from 'firebase/firestore';
 
 const sleep = (delay: number): Promise<void> =>
 	new Promise((resolve) => setTimeout(resolve, delay));
@@ -40,26 +40,11 @@ export const createFirebaseListActions = async function (
 		const alreadySetup = await getDoc(editorDoc);
 		logTime('Firebase: ...done checking alreadySetup ' + listDesc);
 		if (!alreadySetup.exists()) {
-			try {
-				logTime('Firebase: adding user to "editors" ' + listDesc);
-				await setDoc(doc(firebase.firestore, 'editors', id, user.uid, 'editor'), {
-					email: user.email
-				});
-				logTime('Firebase: ...done adding user to "editors" ' + listDesc);
-				logTime('Firebase: Create inital action for ' + listDesc);
-				if (name === undefined) {
-					// this one isn't our own list.-
-					console.log(`Firebase: No need to create initial action for ${id}`);
-				} else {
-					await setDoc(doc(firebase.firestore, 'lists', id, 'actions', 'name'), {
-						...rename_list({ id, name }),
-						timestamp: 0
-					});
-					logTime('Firebase: ...done create initial action for ' + listDesc);
-				}
-			} catch (message) {
-				console.error(message);
-			}
+			if (name === undefined || !id.startsWith('todo-'))
+				throw new Error('Accept an invitation before opening this list.');
+			const batch = writeBatch(firebase.firestore);
+			addNewList(batch, id, user.uid, name);
+			await batch.commit();
 		}
 		// unsub = watch('lists', id);
 		logTime('Firebase: ...done setting up list ' + listDesc);
@@ -83,7 +68,6 @@ async function loadCachedState(user: AuthState) {
 			}
 			console.log('Read cached state for ' + cachedState.cache.timestamp);
 			const newState = { ...cachedState };
-			newState.users = store.getState().users;
 			store.dispatch({ type: 'CACHE_LOADED@INIT', payload: newState });
 		}
 	}
@@ -101,11 +85,14 @@ export function load() {
 	let unsubscribeActivity: Unsubscribe | undefined = undefined;
 	let loadingSubscription: Unsubscribe | undefined = undefined;
 	let unsubscribeOnline: (() => void) | undefined = undefined;
+	let unsubscribeListState: Unsubscribe | undefined;
 	let listListeners: { [id: string]: Unsubscribe | null } = {};
 	let listLoadAttempts: { [id: string]: number } = {};
 	let listActionsStartupStarted = false;
 	function cleanupSubscriptions() {
 		console.log('src/lib/database.ts: CLEANING UP');
+		unsubscribeListState?.();
+		unsubscribeListState = undefined;
 		if (unsubscribeUsers) {
 			unsubscribeUsers();
 			console.log('src/lib/database.ts: UN SUBSCRIBED to users');
@@ -142,16 +129,19 @@ export function load() {
 		}
 	}
 
-	function subscribeToUsersCollection() {
-		const users = collection(firebase.firestore, 'users');
-		unsubscribeUsers = onSnapshot(query(users), (querySnapshot) => {
-			querySnapshot.docChanges().forEach((change) => {
-				if (change.type === 'added') {
-					let doc = change.doc;
-					console.log(doc.data());
-					store.dispatch(add_user(doc.data()));
-				}
-			});
+	function subscribeToContactProfiles() {
+		const fetched = new Set<string>();
+		unsubscribeUsers = store.subscribe((state: any) => {
+			for (const contact of state.users.users) {
+				if (!contact.uid || contact.uid.startsWith('email:') || fetched.has(contact.uid)) continue;
+				fetched.add(contact.uid);
+				getDoc(doc(firebase.firestore, 'profiles', contact.uid))
+					.then((snapshot) => {
+						if (firebase.auth.currentUser?.uid === state.auth.uid && snapshot.exists())
+							store.dispatch(add_user({ ...contact, ...snapshot.data(), uid: contact.uid }));
+					})
+					.catch(console.error);
+			}
 		});
 	}
 
@@ -170,29 +160,15 @@ export function load() {
 			console.log('src/lib/database.ts: load list data.');
 			let lastVisibleLists: string[] | undefined = undefined;
 			let lastCurrentListId: string | null = null;
-			let lastIncomingRequests: string[] | undefined = undefined;
-			let lastCompletedRequests: string[] | undefined = undefined;
 			let initialListsLoading: string[] | null | undefined = undefined;
 			let numberOfInitialLists = 0;
 			const initialListsLoadedBeforeDiscovery = new Set<string>();
 			const activityStartTime = Math.floor(Date.now() / 1000);
-			const activity = collection(firebase.firestore, 'activity');
 			console.log(`Watching for activity from server since ${activityStartTime}`);
 
 			const getCurrentListId = () =>
 				store.getState().ui.listId || new URLSearchParams(window.location.search).get('listId');
 			const isVisibleList = (id: string) => store.getState().lists.visibleLists.indexOf(id) !== -1;
-			const getEarliestCachedListTime = () => {
-				let earliestCacheTime = Infinity;
-				const state = store.getState();
-				state.lists.visibleLists.forEach((id) => {
-					const timestamp = state.lists.listIdToTimestamp[id];
-					if (timestamp > 0) {
-						earliestCacheTime = Math.min(earliestCacheTime, timestamp);
-					}
-				});
-				return earliestCacheTime === Infinity ? -1 : earliestCacheTime;
-			};
 			const getListCurrentTime = (id: string) => {
 				const timestamp = store.getState().lists.listIdToTimestamp[id];
 				return timestamp > 0 ? timestamp : 0;
@@ -317,7 +293,6 @@ export function load() {
 					})
 				);
 				initialListsLoading = null;
-				watchPendingShareLists(store.getState());
 				if (!isResolved) {
 					isResolved = true;
 					resolve(true);
@@ -406,12 +381,16 @@ export function load() {
 				let activityLists: ActivityList[] = [];
 				console.log(`Refresh list subscriptions: ${reason}`);
 
-				const activityRefreshStartTime = getEarliestCachedListTime();
 				try {
-					const docs = await getDocs(
-						query(activity, where('seconds', '>=', activityRefreshStartTime))
+					const docs = await Promise.all(
+						state.lists.visibleLists.map((id: string) =>
+							getDoc(doc(firebase.firestore, 'activity', id)).catch(() => null)
+						)
 					);
-					docs.forEach((doc) => activityLists.push({ id: doc.id, seconds: doc.get('seconds') }));
+					docs.forEach((snapshot) => {
+						if (snapshot?.exists())
+							activityLists.push({ id: snapshot.id, seconds: snapshot.get('seconds') });
+					});
 				} catch (error) {
 					console.error(error);
 				}
@@ -444,44 +423,32 @@ export function load() {
 				}
 			};
 
-			let pendingShareListNamesLoading = false;
-			const pendingShareListNamesLoaded: { [id: string]: boolean } = {};
-			const watchPendingShareLists = (state: any) => {
-				if (pendingShareListNamesLoading) {
-					return;
-				}
-				pendingShareListNamesLoading = true;
-				const pendingListIds = state.requests.incomingRequests
-					.filter(
-						(requestId: string) =>
-							state.requests.completedRequests.indexOf(requestId) === -1 &&
-							state.requests.requestIdToRequest[requestId].type === 'accept_pending_share'
-					)
-					.map((requestId: string) => state.requests.requestIdToRequest[requestId].payload)
-					.filter((id: string) => !pendingShareListNamesLoaded[id]);
-				(async () => {
-					for (const id of pendingListIds) {
-						pendingShareListNamesLoaded[id] = true;
-						await sleep(50);
-						await loadListOnce(id);
-					}
-					pendingShareListNamesLoading = false;
-				})();
+			// Pending invitations carry their display name; list contents remain private until accepted.
+			const activityListeners = new Map<string, Unsubscribe>();
+			unsubscribeActivity = () => {
+				activityListeners.forEach((stop) => stop());
+				activityListeners.clear();
 			};
-
-			if (unsubscribeActivity === undefined) {
-				const changedActivity = query(activity, where('seconds', '>=', activityStartTime));
-				unsubscribeActivity = onSnapshot(changedActivity, (querySnapshot) => {
-					querySnapshot.docChanges().forEach((change) => {
-						if (change.type === 'removed') {
-							return;
-						}
-						if (isVisibleList(change.doc.id)) {
-							loadList(change.doc.id);
-						}
-					});
-				});
-			}
+			const watchActivity = (ids: string[]) => {
+				for (const [id, stop] of activityListeners)
+					if (!ids.includes(id)) {
+						stop();
+						activityListeners.delete(id);
+					}
+				for (const id of ids)
+					if (!activityListeners.has(id))
+						activityListeners.set(
+							id,
+							onSnapshot(
+								doc(firebase.firestore, 'activity', id),
+								(snapshot) => {
+									if ((snapshot.data()?.seconds || 0) >= activityStartTime && isVisibleList(id))
+										loadList(id);
+								},
+								console.error
+							)
+						);
+			};
 
 			if (unsubscribeOnline === undefined) {
 				const onOnline = () => {
@@ -491,10 +458,11 @@ export function load() {
 				unsubscribeOnline = () => window.removeEventListener('online', onOnline);
 			}
 
-			store.subscribe((state: any) => {
+			unsubscribeListState = store.subscribe((state: any) => {
 				if (state.lists.visibleLists !== lastVisibleLists) {
 					const previousVisibleLists = lastVisibleLists;
 					lastVisibleLists = state.lists.visibleLists;
+					watchActivity(state.lists.visibleLists);
 					const currentListId = getCurrentListId();
 					if (initialListsLoading === undefined) {
 						store.dispatch(
@@ -509,7 +477,6 @@ export function load() {
 						refreshListSubscriptions('startup');
 					}
 					if (initialListsLoading === null) {
-						watchPendingShareLists(state);
 						// The global action log can reveal a list after startup. Subscribe as soon as
 						// it becomes visible so aggregate views receive its items even when the
 						// activity notification arrived first (or has not arrived yet).
@@ -527,16 +494,6 @@ export function load() {
 							loadList(currentListId);
 						}
 					}
-				}
-
-				if (
-					initialListsLoading === null &&
-					(state.requests.incomingRequests !== lastIncomingRequests ||
-						state.requests.completedRequests !== lastCompletedRequests)
-				) {
-					lastIncomingRequests = state.requests.incomingRequests;
-					lastCompletedRequests = state.requests.completedRequests;
-					watchPendingShareLists(state);
 				}
 
 				const currentListId = getCurrentListId();
@@ -567,7 +524,7 @@ export function load() {
 						unsubscribeUsers = null;
 						const user = state.auth;
 						if (user.uid) {
-							subscribeToUsersCollection();
+							subscribeToContactProfiles();
 							logTime(`uid ready ${store.getState().auth.uid} for ${store.getState().auth.email}`);
 							await loadCachedState(store.getState().auth);
 							logTime(`timestamp after ${store.getState()?.cache?.timestamp || 0}`);
@@ -583,38 +540,60 @@ export function load() {
 							const actions = collectionGroup(firebase.firestore, 'requests');
 							const q = query(actions, where('target', '==', user.uid), orderBy('timestamp'));
 							let isFirstRequestsSnapshot = true;
-							unsubscribeActions = onSnapshot(q, (querySnapshot) => {
-								let changes = querySnapshot.docChanges();
-								const isStartupReplay = isFirstRequestsSnapshot;
-								if (isFirstRequestsSnapshot) {
-									logTime(
-										`Filtering ${changes.length} global requests on first call from time ${startTime}`
-									);
-									changes = changes.filter((x: any) =>
-										shouldReplayGlobalAction(
-											x.doc.data(),
-											startTime,
-											x.doc.id,
-											store.getState().cache.boundaryActionIds
-										)
-									);
-									logTime(`... ${changes.length} global requests remaining.`);
+							const stopUidActions = onSnapshot(
+								q,
+								{ includeMetadataChanges: true },
+								(querySnapshot) => {
+									let changes = querySnapshot.docChanges();
+									const isStartupReplay = isFirstRequestsSnapshot;
+									if (isFirstRequestsSnapshot) {
+										logTime(
+											`Filtering ${changes.length} global requests on first call from time ${startTime}`
+										);
+										changes = changes.filter((x: any) =>
+											shouldReplayGlobalAction(
+												x.doc.data(),
+												startTime,
+												x.doc.id,
+												store.getState().cache.boundaryActionIds
+											)
+										);
+										logTime(`... ${changes.length} global requests remaining.`);
+									}
+									try {
+										handleDocChanges(changes, user, false);
+									} catch (error) {
+										console.error(
+											isStartupReplay
+												? 'Error replaying initial global requests; continuing startup.'
+												: 'Error handling global requests.',
+											error
+										);
+									}
+									if (isStartupReplay) {
+										startListActionsAtStartup(user);
+									}
+									isFirstRequestsSnapshot = false;
 								}
-								try {
-									handleDocChanges(changes, user, false);
-								} catch (error) {
-									console.error(
-										isStartupReplay
-											? 'Error replaying initial global requests; continuing startup.'
-											: 'Error handling global requests.',
-										error
-									);
-								}
-								if (isStartupReplay) {
-									startListActionsAtStartup(user);
-								}
-								isFirstRequestsSnapshot = false;
-							});
+							);
+							const authUser = firebase.auth.currentUser;
+							const stopEmailActions =
+								authUser?.emailVerified && authUser.email
+									? onSnapshot(
+											query(
+												actions,
+												where('targetEmail', '==', authUser.email.toLowerCase()),
+												orderBy('timestamp')
+											),
+											{ includeMetadataChanges: true },
+											(snapshot) => handleDocChanges(snapshot.docChanges(), user, false),
+											console.error
+									  )
+									: () => {};
+							unsubscribeActions = () => {
+								stopUidActions();
+								stopEmailActions();
+							};
 						}
 					}
 				} else {

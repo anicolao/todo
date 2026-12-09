@@ -38,12 +38,10 @@ test('search preserves selection and failed multi-person sharing retries once', 
 	const documents = `${firestoreEmulatorOrigin}/v1/projects/${emulatorProjectId}/databases/(default)/documents`;
 	for (let index = 0; index < 25; index++) {
 		const email = index === 0 ? longEmail : `person-${index}@example.com`;
-		const response = await request.patch(`${documents}/users/${encodeURIComponent(email)}`, {
+		const response = await request.patch(`${documents}/profiles/person-${index}`, {
 			headers: { Authorization: 'Bearer owner' },
 			data: {
 				fields: {
-					uid: { stringValue: `person-${index}` },
-					email: { stringValue: email },
 					name: { stringValue: index === 0 ? '' : `Person ${index}` },
 					photo: {
 						stringValue:
@@ -53,6 +51,38 @@ test('search preserves selection and failed multi-person sharing retries once', 
 			}
 		});
 		expect(response.ok()).toBe(true);
+		const history = await request.patch(
+			`${documents}/from/${owner.uid}/to/${owner.uid}/requests/history-${index}`,
+			{
+				headers: { Authorization: 'Bearer owner' },
+				data: {
+					fields: {
+						type: { stringValue: 'outgoing_request' },
+						creator: { stringValue: owner.uid },
+						target: { stringValue: owner.uid },
+						timestamp: { timestampValue: '2026-01-01T00:00:00Z' },
+						payload: {
+							mapValue: {
+								fields: {
+									id: { stringValue: `old-${index}` },
+									uid: { stringValue: `person-${index}` },
+									action: {
+										mapValue: {
+											fields: {
+												type: { stringValue: 'accept_pending_share' },
+												payload: { stringValue: 'historical-list' },
+												contact: { mapValue: { fields: { email: { stringValue: email } } } }
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		);
+		expect(history.ok()).toBe(true);
 	}
 	await page.goto('/');
 	await createList(page, 'Directory sharing');
@@ -166,7 +196,7 @@ test('search preserves selection and failed multi-person sharing retries once', 
 					);
 					await expect(addPeople.getByRole('checkbox')).toHaveCount(23);
 					await expect(sharedPeople.locator('.choice')).toHaveCount(2);
-					await expect(sharedPeople.getByRole('checkbox')).toHaveCount(0);
+					await expect(sharedPeople.getByRole('checkbox')).toHaveCount(2);
 					await expectRecipientPhoto(
 						sharedPeople.locator('.choice').filter({ hasText: longEmail })
 					);

@@ -8,7 +8,7 @@ if [ -z "$PROJECT_ID" ] && [ -f .firebaserc ]; then
        )"
 fi
 PROJECT_ID="${PROJECT_ID:-todo-firebase-1a740}"
-DEPLOY_TARGETS="${FIREBASE_DEPLOY_TARGETS:-hosting,functions,firestore}"
+DEPLOY_TARGETS="${FIREBASE_DEPLOY_TARGETS:-hosting,functions,firestore,auth}"
 LOG_FILE="$(mktemp)"
 
 cleanup() {
@@ -18,6 +18,11 @@ trap cleanup EXIT
 
 npm ci --prefix functions --engine-strict=false
 npm run build
+
+# Anonymous sign-in must never be enabled ahead of the restrictive rules.
+if [[ ",$DEPLOY_TARGETS," == *,auth,* ]]; then
+	npm_config_engine_strict=false firebase deploy --non-interactive --project "$PROJECT_ID" --only firestore:rules
+fi
 
 set +e
 npm_config_engine_strict=false firebase deploy \

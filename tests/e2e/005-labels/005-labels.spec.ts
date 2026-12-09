@@ -371,12 +371,21 @@ async function setNestedLabelQuery(
 		creator: localId
 	};
 	const fields = firestoreValue(action).mapValue.fields;
-	fields.timestamp = { timestampValue: new Date().toISOString() };
-	const response = await request.patch(
-		`${firestoreEmulatorOrigin}/v1/projects/${emulatorProjectId}/databases/(default)/documents/lists/${labelId}/actions/${crypto.randomUUID()}`,
+	const response = await request.post(
+		`${firestoreEmulatorOrigin}/v1/projects/${emulatorProjectId}/databases/(default)/documents:commit`,
 		{
 			headers: { Authorization: `Bearer ${idToken}` },
-			data: { fields }
+			data: {
+				writes: [
+					{
+						update: {
+							name: `projects/${emulatorProjectId}/databases/(default)/documents/lists/${labelId}/actions/${crypto.randomUUID()}`,
+							fields
+						},
+						updateTransforms: [{ fieldPath: 'timestamp', setToServerValue: 'REQUEST_TIME' }]
+					}
+				]
+			}
 		}
 	);
 	expect(response.ok()).toBe(true);

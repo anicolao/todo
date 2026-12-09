@@ -20,7 +20,7 @@
 
 	async function persistNotificationToken(token: string) {
 		const user = firebase.auth.currentUser;
-		if (!user?.email) return;
+		if (!user?.emailVerified || !user.email) return;
 		await setDoc(
 			doc(firebase.firestore, 'users', user.email),
 			{
@@ -51,7 +51,11 @@
 						authMessage: ''
 					})
 				);
-				if (user.email) {
+				if (user.emailVerified && user.email) {
+					await setDoc(doc(firebase.firestore, 'profiles', user.uid), {
+						name: user.displayName,
+						photo: user.photoURL
+					}).catch(console.error);
 					await setDoc(
 						doc(firebase.firestore, 'users', user.email),
 						{

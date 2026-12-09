@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-vi.mock('$lib/firebase', () => ({ default: { firestore: {} } }));
+vi.mock('$lib/firebase', () => ({
+	default: { firestore: {}, auth: { currentUser: { uid: 'me' } } }
+}));
 vi.mock('firebase/firestore', () => ({
 	collection: (_db: unknown, ...parts: string[]) => ({ path: parts.join('/') }),
 	doc: (parent: { path: string }) => ({ id: 'operation', parent }),
@@ -14,6 +16,7 @@ vi.mock('$lib/store', () => ({
 	store: {
 		getState: () => ({
 			auth: { uid: 'me' },
+			users: { users: [] },
 			lists: { listIdToList: { list: 'Plans' } },
 			requests: { outgoingRequests: [], completedRequests: [] }
 		})

@@ -8,7 +8,61 @@ import {
 	updateProfile,
 	type User
 } from 'firebase/auth';
-import { doc, Timestamp, writeBatch } from 'firebase/firestore';
+import { doc, Timestamp, type DocumentReference } from 'firebase/firestore';
+
+// Raw historical fixtures use emulator-only authority rather than bypassing the
+// production protocol through permissive rules. The endpoint can only be loopback.
+function fixtureBatch() {
+	const host = import.meta.env.VITE_FIRESTORE_EMULATOR_HOST || '127.0.0.1';
+	const port = Number(import.meta.env.VITE_FIRESTORE_EMULATOR_PORT || 8080);
+	if (
+		import.meta.env.VITE_ANIMATION_LAB !== 'true' ||
+		(import.meta.env.VITE_USE_FIREBASE_EMULATOR !== 'true' &&
+			import.meta.env.VITE_USE_FIRESTORE_EMULATOR !== 'true') ||
+		!['127.0.0.1', 'localhost'].includes(host) ||
+		!Number.isInteger(port) ||
+		port < 1 ||
+		port > 65535
+	)
+		throw new Error('Animation fixtures require a loopback Firestore emulator.');
+	const projectId = firebase.app.options.projectId;
+	const writes: object[] = [];
+	const value = (item: any): any => {
+		if (item === null) return { nullValue: null };
+		if (item instanceof Timestamp) return { timestampValue: item.toDate().toISOString() };
+		if (typeof item === 'string') return { stringValue: item };
+		if (typeof item === 'number') return { doubleValue: item };
+		if (typeof item === 'boolean') return { booleanValue: item };
+		if (Array.isArray(item)) return { arrayValue: { values: item.map(value) } };
+		return {
+			mapValue: {
+				fields: Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, value(entry)]))
+			}
+		};
+	};
+	return {
+		set(reference: DocumentReference, data: object) {
+			writes.push({
+				update: {
+					name: `projects/${projectId}/databases/(default)/documents/${reference.path}`,
+					fields: value(data).mapValue.fields
+				}
+			});
+		},
+		async commit() {
+			const response = await fetch(
+				`http://${host}:${port}/v1/projects/${projectId}/databases/(default)/documents:commit`,
+				{
+					method: 'POST',
+					headers: { Authorization: 'Bearer owner', 'content-type': 'application/json' },
+					body: JSON.stringify({ writes })
+				}
+			);
+			if (!response.ok)
+				throw new Error(`Could not seed animation fixtures: ${await response.text()}`);
+		}
+	};
+}
 
 export const animationLabFixture = {
 	email: 'animation-lab@todo.local',
@@ -43,7 +97,7 @@ async function signIn(): Promise<User> {
 }
 
 function actionDocument(
-	batch: ReturnType<typeof writeBatch>,
+	batch: ReturnType<typeof fixtureBatch>,
 	listId: string,
 	id: string,
 	action: object,
@@ -70,9 +124,8 @@ export async function prepareAnimationLabFixture() {
 		animationLabFixture.labelId
 	];
 
-	// Establish the reviewer's access first. Firestore rules require this document
-	// to exist before the list history and the second editor can be written.
-	const access = writeBatch(firebase.firestore);
+	// Seed legacy grants before their historical actions.
+	const access = fixtureBatch();
 	for (const id of listIds) {
 		access.set(doc(firebase.firestore, 'editors', id, uid, 'editor'), {
 			email: animationLabFixture.email
@@ -81,7 +134,7 @@ export async function prepareAnimationLabFixture() {
 	await access.commit();
 
 	const seededAt = Date.now() - 60_000;
-	const batch = writeBatch(firebase.firestore);
+	const batch = fixtureBatch();
 	batch.set(doc(firebase.firestore, 'users', animationLabFixture.email), {
 		uid,
 		name: animationLabFixture.name,
@@ -101,6 +154,23 @@ export async function prepareAnimationLabFixture() {
 			email: 'andrew@todo.local'
 		});
 	}
+
+	// Contacts now come from sharing history, including this old relationship.
+	batch.set(doc(firebase.firestore, 'from', uid, 'to', uid, 'requests', 'past-contact'), {
+		type: 'outgoing_request',
+		creator: uid,
+		target: uid,
+		timestamp: Timestamp.fromMillis(seededAt),
+		payload: {
+			id: 'past-share',
+			uid: 'animation-lab-andrew',
+			action: {
+				type: 'accept_pending_share',
+				payload: 'animation-lab-past-list',
+				contact: { uid: 'animation-lab-andrew', name: 'Andrew', email: 'andrew@todo.local' }
+			}
+		}
+	});
 
 	const lists = [
 		[animationLabFixture.upperListId, 'Today'],

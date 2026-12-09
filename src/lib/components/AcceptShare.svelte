@@ -1,12 +1,10 @@
 <script lang="ts">
 	console.log('AcceptShare.svelte');
-	import firebase from '$lib/firebase';
 	import { store } from '$lib/store';
 	import List from '@smui/list';
 	import { onMount } from 'svelte';
 	import ListMenuItem from './ListMenuItem.svelte';
-	import { accept_request } from './requests';
-	import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+	import { decideShare } from '$lib/sharing';
 
 	let incomingRequests: { id: string; requestId: string; sharerId: string }[];
 
@@ -54,17 +52,7 @@
 				)
 					continue;
 				processing.add(id);
-				const batch = writeBatch(firebase.firestore);
-				const add = (target: string, suffix: string, value: object) =>
-					batch.set(
-						doc(firebase.firestore, 'from', uid, 'to', target, 'requests', `${id}-${suffix}`),
-						{ ...value, creator: uid, target, timestamp: serverTimestamp() }
-					);
-				add(uid, 'remove', action);
-				const ack = accept_request({ id });
-				add(uid, 'accepted', ack);
-				add(state.requests.requestIdToUid[id], 'accepted', ack);
-				batch.commit().catch((error) => {
+				decideShare(id, true).catch((error) => {
 					processing.delete(id);
 					failed.add(id);
 					console.error('Could not apply list removal', error);

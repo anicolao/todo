@@ -56,6 +56,36 @@ async function runCli(...args: string[]) {
 	return stdout.trim();
 }
 
+// Seed legacy grants with emulator-only fixture authority; application writes still use client rules.
+async function seedLegacyDocument(projectId: string, path: string, data: Record<string, unknown>) {
+	const value = (item: unknown): unknown =>
+		typeof item === 'number'
+			? { integerValue: item }
+			: typeof item === 'string'
+			? { stringValue: item }
+			: {
+					mapValue: {
+						fields: Object.fromEntries(
+							Object.entries(item as Record<string, unknown>).map(([key, entry]) => [
+								key,
+								value(entry)
+							])
+						)
+					}
+			  };
+	const response = await fetch(
+		`http://127.0.0.1:8080/v1/projects/${projectId}/databases/(default)/documents/${path}`,
+		{
+			method: 'PATCH',
+			headers: { Authorization: 'Bearer owner', 'content-type': 'application/json' },
+			body: JSON.stringify({
+				fields: Object.fromEntries(Object.entries(data).map(([key, entry]) => [key, value(entry)]))
+			})
+		}
+	);
+	if (!response.ok) throw new Error(`Legacy fixture failed: ${await response.text()}`);
+}
+
 suite('Firebase emulator integration', () => {
 	let seedApp: FirebaseApp;
 	let seedAuth: Auth;
@@ -92,10 +122,14 @@ suite('Firebase emulator integration', () => {
 			)
 		).user.uid;
 
-		await setDoc(doc(seedFirestore, 'editors', 'list-1', uid, 'editor'), {
-			email: process.env.TODO_AUTH_EMAIL
-		});
-		await setDoc(doc(seedFirestore, 'lists', 'list-1', 'actions', 'name'), {
+		await seedLegacyDocument(
+			process.env.TODO_FIREBASE_PROJECT_ID!,
+			`editors/list-1/${uid}/editor`,
+			{
+				email: process.env.TODO_AUTH_EMAIL
+			}
+		);
+		await seedLegacyDocument(process.env.TODO_FIREBASE_PROJECT_ID!, 'lists/list-1/actions/name', {
 			type: 'rename_list',
 			payload: { id: 'list-1', name: 'Groceries' },
 			timestamp: 0

@@ -130,7 +130,7 @@ test('share a list between two users', async ({ browser, page: ownerPage, reques
 		await signInAs(recipientPage, request, recipient);
 		helper.usePage(recipientPage);
 		await helper.step('recipient_registered', {
-			description: 'Recipient signs in once so they are discoverable as a share target.',
+			description: 'Recipient signs in to receive invitations addressed to their verified email.',
 			verifications: [
 				{
 					spec: 'Recipient profile is visible',
@@ -177,9 +177,11 @@ test('share a list between two users', async ({ browser, page: ownerPage, reques
 		});
 
 		await openEditListDialog(ownerPage);
+		await expect(shareRecipientRow(ownerPage, recipient.email)).toHaveCount(0);
+		await ownerPage.getByLabel('Email address or integration UID').fill(recipient.email);
+		await ownerPage.getByRole('button', { name: 'Add recipient', exact: true }).click();
 		const recipientRow = shareRecipientRow(ownerPage, recipient.email);
 		await expect(recipientRow).toBeVisible();
-		await expectRecipientPhoto(recipientRow);
 		await expect(ownerPage.getByRole('region', { name: 'Add people', exact: true })).toContainText(
 			recipient.email
 		);
@@ -337,14 +339,14 @@ test('share a list between two users', async ({ browser, page: ownerPage, reques
 		await helper.step('invitation_pending', {
 			verifications: [
 				{
-					spec: 'Already-sent invitations are read-only and cannot be duplicated',
+					spec: 'Already-sent invitations are checked and cannot be duplicated without a new selection',
 					check: async () => {
 						await expect(shareRecipientRow(ownerPage, recipient.email)).toContainText(
 							'Invitation pending'
 						);
 						await expect(
 							shareRecipientRow(ownerPage, recipient.email).getByRole('checkbox')
-						).toHaveCount(0);
+						).toBeChecked();
 						await expect(
 							ownerPage.getByRole('button', { name: 'Save', exact: true })
 						).toBeDisabled();
@@ -352,6 +354,16 @@ test('share a list between two users', async ({ browser, page: ownerPage, reques
 				}
 			]
 		});
+		// A pending invitation can be cancelled, then a fresh invitation can be sent.
+		await shareRecipientRow(ownerPage, recipient.email).getByRole('checkbox').uncheck();
+		await saveSetting(ownerPage);
+		await setting(ownerPage, 'Sharing');
+		await expect(shareRecipientRow(ownerPage, recipient.email)).toContainText('Not shared');
+		await ensureListMenuVisible(recipientPage);
+		await expect(drawerListRow(recipientPage, listName)).toHaveCount(0);
+		await shareRecipientRow(ownerPage, recipient.email).getByRole('checkbox').check();
+		await saveSetting(ownerPage);
+		await setting(ownerPage, 'Sharing');
 		await ensureListMenuVisible(recipientPage);
 		await expect(drawerListRow(recipientPage, listName)).toBeVisible();
 		await drawerListRow(recipientPage, listName).click();
