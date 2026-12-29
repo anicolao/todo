@@ -365,7 +365,7 @@ export function load() {
 					}
 				}
 			};
-			const loadListOnce = async (id: string, nameOverride?: string) => {
+			const loadListOnce = async (id: string, nameOverride?: string, namesOnly = false) => {
 				const name = nameOverride || store.getState().lists.listIdToList[id];
 				try {
 					setCurrentListLoadingStatus(id, name);
@@ -375,6 +375,9 @@ export function load() {
 					const snapshot = await getDocs(query(actions, orderBy('timestamp')));
 					const initialState = store.getState();
 					let changes = snapshot.docChanges().filter((change) => {
+						// Pending shares need a name, not an early replay of their items.
+						// Loading items twice can reset an already replayed completion.
+						if (namesOnly && change.doc.data().type !== 'rename_list') return false;
 						const timestamp = change.doc.data().timestamp;
 						return shouldReplayListAction(
 							change.doc.id,
@@ -463,7 +466,7 @@ export function load() {
 					for (const id of pendingListIds) {
 						pendingShareListNamesLoaded[id] = true;
 						await sleep(50);
-						await loadListOnce(id);
+						await loadListOnce(id, undefined, true);
 					}
 					pendingShareListNamesLoading = false;
 				})();

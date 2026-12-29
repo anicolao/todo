@@ -45,6 +45,7 @@ const emptyList: ListOfItems = {
 	itemIdToItem: {}
 };
 export interface ItemsState {
+	deferredItemActions?: { [listId: string]: AnyAction[] };
 	listIdToListOfItems: { [id: string]: ListOfItems };
 }
 
@@ -157,7 +158,7 @@ export const initialState = {
 	listIdToListOfItems: {}
 } as ItemsState;
 
-export const items = createReducer(initialState, (r) => {
+const applyItems = createReducer(initialState, (r) => {
 	r.addCase(signed_in, () => initialState);
 	r.addCase(signed_out, () => initialState);
 	r.addCase(create_item, (state, action) => {
@@ -371,5 +372,64 @@ export const items = createReducer(initialState, (r) => {
 			return action.payload.items;
 		}
 		return state;
+	});
+});
+
+// Imported histories can contain edits timestamped before their create_item.
+// Keep those edits in the projection until their dependencies arrive; dropping
+// them would silently lose completions, descriptions, dates, or ordering.
+const itemEdits = new Set([
+	'describe_item',
+	'complete_item',
+	'uncomplete_item',
+	'complete_forever',
+	'star_item',
+	'reorder_item',
+	'set_due_date',
+	'remove_due_date'
+]);
+function missingItemDependency(state: ItemsState, action: AnyAction) {
+	if (!itemEdits.has(action.type)) return false;
+	const { list_id, id, goes_before } = action.payload;
+	const list = state.listIdToListOfItems[list_id];
+	return (
+		!list?.itemIdToItem[id] ||
+		(action.type === 'reorder_item' && goes_before && !list.itemIdToItem[goes_before])
+	);
+}
+export const items = createReducer(initialState, (r) => {
+	r.addDefault((state, action) => {
+		if (missingItemDependency(state, action)) {
+			const listId = action.payload.list_id;
+			const pending = state.deferredItemActions?.[listId] || [];
+			if (
+				action.firebase_doc_id &&
+				pending.some((entry) => entry.firebase_doc_id === action.firebase_doc_id)
+			)
+				return state;
+			return {
+				...state,
+				deferredItemActions: {
+					...state.deferredItemActions,
+					[listId]: [...pending, { ...action, payload: { ...action.payload } }]
+				}
+			};
+		}
+		let next = applyItems(state, action);
+		if (action.type !== 'create_item') return next;
+		const listId = action.payload.list_id;
+		const pending = next.deferredItemActions?.[listId];
+		if (!pending?.length) return next;
+		const remaining = pending.filter((entry) => missingItemDependency(next, entry));
+		const ready = pending.filter((entry) => !missingItemDependency(next, entry));
+		const deferred = { ...next.deferredItemActions };
+		if (remaining.length) deferred[listId] = remaining;
+		else delete deferred[listId];
+		const { deferredItemActions: _oldPending, ...withoutPending } = next;
+		next = Object.keys(deferred).length
+			? { ...withoutPending, deferredItemActions: deferred }
+			: withoutPending;
+		for (const entry of ready) next = applyItems(next, entry);
+		return next;
 	});
 });
