@@ -1,6 +1,6 @@
 {
 	"name": "todo",
-	"version": "1.0.3",
+	"version": "1.0.4",
 	"private": true,
 	"bin": {
 		"todo": "cli/src/cli.ts",
