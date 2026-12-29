@@ -1,8 +1,8 @@
 import { createReducer } from '$lib/redux';
 
-// Version 6 caches may have skipped global actions after an invalid reorder.
-// Rebuild them from Firestore once the replay reducer can handle those events.
-export const CURRENT_SCHEMA_VERSION = 7;
+// Version 7 caches may have advanced their list cursor before replay crashed on
+// an edit whose item had not been created yet. Rebuild from the unchanged log.
+export const CURRENT_SCHEMA_VERSION = 8;
 
 export function isCompatibleCachedState(cachedState: any) {
 	return cachedState?.schemaVersion === CURRENT_SCHEMA_VERSION;

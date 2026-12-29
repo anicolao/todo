@@ -506,30 +506,21 @@ describe('items', () => {
 		expect(list.itemIds[1]).to.equal('idB');
 	});
 
-	it('throws when a reordered item does not exist', () => {
+	it('defers reordering an item until it is created', () => {
 		const list_id = 'List 9';
-		try {
-			let nextState = createItem(initialState, list_id, 'idA', 'Item A');
-			let list = nextState.listIdToListOfItems[list_id];
-			expect(list.itemIds.length).to.equal(1);
-			expect(list.itemIds[0]).to.equal('idA');
-			nextState = items(nextState, reorder_item({ list_id, id: 'idB' }));
-		} catch (e) {
-			expect(e).to.equal('ERROR: itemid idB not found in items array');
-		}
+		let state = createItem(initialState, list_id, 'idA', 'Item A');
+		state = items(state, reorder_item({ list_id, id: 'idB' }));
+		state = createItem(state, list_id, 'idB', 'Item B');
+		expect(state.listIdToListOfItems[list_id].itemIds).to.deep.equal(['idA', 'idB']);
 	});
 
-	it('reorders when item before does not exist', () => {
+	it('defers reordering until the target item is created', () => {
 		const list_id = 'List 9';
-		try {
-			let nextState = createItem(initialState, list_id, 'idA', 'Item A');
-			let list = nextState.listIdToListOfItems[list_id];
-			expect(list.itemIds.length).to.equal(1);
-			expect(list.itemIds[0]).to.equal('idA');
-			nextState = items(nextState, reorder_item({ list_id, id: 'idA', goes_before: 'idC' }));
-		} catch (e) {
-			expect(e).to.equal('ERROR: itemid idC not found in items array');
-		}
+		let state = createItem(initialState, list_id, 'idA', 'Item A');
+		state = createItem(state, list_id, 'idB', 'Item B');
+		state = items(state, reorder_item({ list_id, id: 'idA', goes_before: 'idC' }));
+		state = createItem(state, list_id, 'idC', 'Item C');
+		expect(state.listIdToListOfItems[list_id].itemIds).to.deep.equal(['idA', 'idC', 'idB']);
 	});
 
 	function makeListItemWithDueDate(
